@@ -42,12 +42,13 @@ struct HotkeySpec: Codable, Equatable {
 }
 
 enum SnipMode: String, Codable, CaseIterable, Identifiable {
-    case rectangle, window, fullScreen, freeform
+    case rectangle, window, fullPage, fullScreen, freeform
     var id: String { rawValue }
     var title: String {
         switch self {
         case .rectangle: return "Rectangle"
         case .window: return "Window"
+        case .fullPage: return "Full page"
         case .fullScreen: return "Full screen"
         case .freeform: return "Freeform"
         }
@@ -56,10 +57,13 @@ enum SnipMode: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .rectangle: return "rectangle.dashed"
         case .window: return "macwindow"
+        case .fullPage: return "arrow.up.and.down.square"
         case .fullScreen: return "display"
         case .freeform: return "scribble"
         }
     }
+    /// Modes where you click the window to capture.
+    var picksWindow: Bool { self == .window || self == .fullPage }
 }
 
 struct SnipSettings: Codable, Equatable {

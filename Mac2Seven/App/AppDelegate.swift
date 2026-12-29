@@ -102,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
-        // Debug only: --snip [rectangle|window|fullScreen|freeform] [--snip-auto | --snip-sample]
+        // Debug only: --snip [rectangle|window|fullPage|fullScreen|freeform] [--snip-auto | --snip-sample]
         if let i = CommandLine.arguments.firstIndex(of: "--snip") {
             let args = CommandLine.arguments
             let mode = i + 1 < args.count ? SnipMode(rawValue: args[i + 1]) : nil

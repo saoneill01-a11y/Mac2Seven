@@ -6,7 +6,7 @@ struct SnipToolbar: View {
     @EnvironmentObject var model: SnipModel
     @EnvironmentObject var prefs: Preferences
 
-    static let width: CGFloat = 620
+    static let width: CGFloat = 690
     static let height: CGFloat = 92
 
     private var hint: String {
@@ -16,6 +16,7 @@ struct SnipToolbar: View {
                 ? "Drag inside to move it or drag its edges to resize, then press Capture or Return."
                 : "Drag to select an area."
         case .window: return "Click a window to capture it."
+        case .fullPage: return "Click a web page to capture all of it, top to bottom. It scrolls by itself; press Esc to stop early."
         case .fullScreen: return "Click a display, or press Capture for the one the pointer is on."
         case .freeform:
             return model.hasSelection
@@ -147,6 +148,24 @@ private struct ToolButton: View {
     }
 }
 
+/// Shown while a whole page is being captured. It isn't in the picture.
+struct SnipPageProgress: View {
+    static let size = NSSize(width: 330, height: 40)
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("Capturing the whole page. Press Esc to stop.")
+                .font(.system(size: 12, weight: .medium))
+        }
+        .foregroundStyle(.white)
+        .frame(width: Self.size.width, height: Self.size.height)
+        .background(ZStack { VisualEffect(material: .hudWindow); Color.black.opacity(0.45) })
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .environment(\.colorScheme, .dark)
+    }
+}
+
 /// The big number shown while the timer counts down.
 struct SnipCountdown: View {
     @EnvironmentObject var model: SnipModel
@@ -169,7 +188,7 @@ struct SnipThumbnail: View {
     let shot: SnipShot
 
     var body: some View {
-        Image(nsImage: shot.image)
+        Image(nsImage: shot.thumbnail)
             .resizable()
             .aspectRatio(contentMode: .fill)
             .frame(maxWidth: .infinity, maxHeight: .infinity)

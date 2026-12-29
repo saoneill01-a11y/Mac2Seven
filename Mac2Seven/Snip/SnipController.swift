@@ -22,9 +22,13 @@ final class SnipShot {
     /// A temporary copy for Preview or Photos when it wasn't saved.
     var tempFile: URL?
 
-    init(png: Data, image: NSImage, file: URL?) {
+    /// What the corner preview shows: the whole capture, or just the top of a very tall one.
+    let thumbnail: NSImage
+
+    init(png: Data, image: NSImage, thumbnail: NSImage, file: URL?) {
         self.png = png
         self.image = image
+        self.thumbnail = thumbnail
         self.file = file
     }
 }
@@ -41,6 +45,7 @@ final class SnipController {
     private var overlayViews: [SnipOverlayView] = []
     private var toolbar: TaskbarPanel?
     private var countdownPanel: TaskbarPanel?
+    private var progressPanel: TaskbarPanel?
     private var thumbnailPanel: TaskbarPanel?
     private var thumbnailHide: DispatchWorkItem?
     private var cancellables = Set<AnyCancellable>()
@@ -73,7 +78,7 @@ final class SnipController {
             self.setSelection(nil)
             self.setShape(nil)
             self.overlayViews.forEach { $0.resetFreeform() }
-            if mode == .window { self.updateHoverWindow() }
+            if mode.picksWindow { self.updateHoverWindow() }
             if mode == .rectangle { self.restoreLastRect() }
             self.redrawAll()
         }.store(in: &cancellables)
@@ -124,7 +129,7 @@ final class SnipController {
             overlayWindows[i].makeFirstResponder(overlayViews[i])
         }
         showToolbar(on: mouseScreen)
-        if model.mode == .window { updateHoverWindow() }
+        if model.mode.picksWindow { updateHoverWindow() }
         if model.mode == .rectangle { restoreLastRect() }
         NSCursor.crosshair.set()
     }
@@ -248,6 +253,8 @@ final class SnipController {
             captureScreen(screenUnderMouse())
         case .window:
             captureHoveredWindow()
+        case .fullPage:
+            captureHoveredPage()
         case .freeform:
             guard let s = shape else { return NSSound.beep() }
             captureFreeform(s.path, on: s.screen)
@@ -261,6 +268,43 @@ final class SnipController {
     func captureHoveredWindow() {
         guard let id = hoverWindow else { return NSSound.beep() }
         run { await self.captureWindow(id) }
+    }
+
+    /// Scrolls through the window under the pointer and captures all of it.
+    func captureHoveredPage() {
+        guard let id = hoverWindow, let frame = hoverWindowRect else { return NSSound.beep() }
+        // Scrolling another app's window needs the same permission as the taskbar.
+        guard AXIsProcessTrusted() else {
+            cancel()
+            return askForAccessibility()
+        }
+        let mouse = NSEvent.mouseLocation
+        let point = frame.contains(mouse) ? mouse : NSPoint(x: frame.midX, y: frame.midY)
+        let primaryHeight = NSScreen.screens.first?.frame.maxY ?? 0
+        let page = PageCapture(windowID: id, anchor: CGPoint(x: point.x, y: primaryHeight - point.y))
+        run {
+            // Esc belongs to Snip until the page is done, so the app being captured doesn't get it.
+            let esc = HotKey(keyCode: 53, modifiers: 0) { page.stop() }
+            self.showPageProgress(over: frame)
+            let image = await page.capture()
+            self.progressPanel?.orderOut(nil)
+            withExtendedLifetime(esc) {}
+            self.captureScale = page.scale
+            return image
+        }
+    }
+
+    private func askForAccessibility() {
+        let alert = NSAlert()
+        alert.messageText = "Mac2Seven needs Accessibility permission to capture a whole page"
+        alert.informativeText = "It scrolls the page for you while it takes the pictures. Turn on Mac2Seven in System Settings → Privacy & Security → Accessibility, then try again."
+        alert.addButton(withTitle: "Open System Settings")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate()
+        if alert.runModal() == .alertFirstButtonReturn,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     func captureFreeform(_ path: NSBezierPath, on screen: NSScreen) {
@@ -285,7 +329,7 @@ final class SnipController {
             try? await Task.sleep(nanoseconds: 180_000_000)
             let image = await capture()
             self.tearDown(returnFocus: image == nil || !self.settings.openInPreview)
-            if let image { self.deliver(image) } else { NSSound.beep() }
+            if let image { await self.deliver(image) } else { NSSound.beep() }
         }
     }
 
@@ -349,9 +393,9 @@ final class SnipController {
             captureNow()
         case .fullScreen:
             captureScreen(screen)
-        case .window:
+        case .window, .fullPage:
             hoverWindow = windowList.first?.id
-            captureHoveredWindow()
+            captureNow()
         case .freeform:
             let path = NSBezierPath(ovalIn: NSRect(x: size.width / 2 - 220, y: size.height / 2 - 160, width: 440, height: 320))
             setShape((screen, path))
@@ -419,9 +463,12 @@ final class SnipController {
 
     // MARK: Delivering
 
-    private func deliver(_ image: CGImage) {
-        let rep = NSBitmapImageRep(cgImage: image)
-        guard let png = rep.representation(using: .png, properties: [:]) else { return NSSound.beep() }
+    private func deliver(_ image: CGImage) async {
+        // Off the main thread: a whole page can take a few seconds to compress.
+        let encoded = await Task.detached(priority: .userInitiated) {
+            NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+        }.value
+        guard let png = encoded else { return NSSound.beep() }
         let scale = max(captureScale, 1)
         let pointSize = NSSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
         let nsImage = NSImage(cgImage: image, size: pointSize)
@@ -430,7 +477,12 @@ final class SnipController {
         if settings.autoSave {
             fileURL = save(png, in: URL(fileURLWithPath: settings.saveFolder, isDirectory: true))
         }
-        let shot = SnipShot(png: png, image: nsImage, file: fileURL)
+        var thumbnail = nsImage
+        if image.height > image.width * 3,
+           let top = image.cropping(to: CGRect(x: 0, y: 0, width: image.width, height: image.width * 5 / 4)) {
+            thumbnail = NSImage(cgImage: top, size: NSSize(width: pointSize.width, height: pointSize.width * 5 / 4))
+        }
+        let shot = SnipShot(png: png, image: nsImage, thumbnail: thumbnail, file: fileURL)
         if settings.copyToClipboard { copy(shot) }
         if settings.openInPreview { openInPreview(shot) }
         playSound()
@@ -443,7 +495,9 @@ final class SnipController {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setData(shot.png, forType: .png)
-        if let tiff = shot.image.tiffRepresentation { pb.setData(tiff, forType: .tiff) }
+        // Uncompressed, a very tall page would be hundreds of megabytes; the PNG is enough for those.
+        let isHuge = shot.image.representations.contains { $0.pixelsWide * $0.pixelsHigh > 40_000_000 }
+        if !isHuge, let tiff = shot.image.tiffRepresentation { pb.setData(tiff, forType: .tiff) }
     }
 
     /// The saved file, or a temporary copy for apps that need a file.
@@ -580,9 +634,25 @@ final class SnipController {
         panel.orderFrontRegardless()
     }
 
+    /// A note above the page. The page is captured by window, so this never shows in the picture.
+    private func showPageProgress(over frame: NSRect) {
+        let panel = progressPanel ?? {
+            let p = TaskbarPanel(frame: .zero)
+            p.level = .screenSaver
+            p.hasShadow = true
+            p.ignoresMouseEvents = true // so scrolling passes through to the page
+            p.contentView = FirstClickHostingView(rootView: SnipPageProgress())
+            progressPanel = p
+            return p
+        }()
+        let size = SnipPageProgress.size
+        panel.setFrame(NSRect(x: frame.midX - size.width / 2, y: frame.minY + 24, width: size.width, height: size.height), display: true)
+        panel.orderFrontRegardless()
+    }
+
     private func showThumbnail(_ shot: SnipShot) {
         thumbnailHide?.cancel()
-        let image = shot.image
+        let image = shot.thumbnail
         let width: CGFloat = 220
         let aspect = image.size.height / max(image.size.width, 1)
         let height = min(max(width * aspect, 60), 260)

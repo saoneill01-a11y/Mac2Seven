@@ -80,7 +80,7 @@ final class SnipOverlayView: NSView {
                 bounds.fill()
             }
 
-        case .window:
+        case .window, .fullPage:
             dim.setFill()
             if let global = controller.hoverWindowRect, let rect = local(fromGlobal: global), rect.intersects(bounds) {
                 let path = NSBezierPath(rect: bounds)
@@ -155,7 +155,7 @@ final class SnipOverlayView: NSView {
     override func mouseMoved(with event: NSEvent) {
         updateCursor(at: convert(event.locationInWindow, from: nil))
         switch mode {
-        case .window: controller?.updateHoverWindow()
+        case .window, .fullPage: controller?.updateHoverWindow()
         case .fullScreen: controller?.redrawAll()
         default: break
         }
@@ -186,8 +186,8 @@ final class SnipOverlayView: NSView {
                 drag = .new(start: p)
                 controller.setSelection(nil)
             }
-        case .window:
-            controller.captureHoveredWindow()
+        case .window, .fullPage:
+            controller.captureNow()
         case .fullScreen:
             controller.captureScreen(screen)
         case .freeform:
